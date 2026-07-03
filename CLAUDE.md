@@ -19,7 +19,7 @@ The company has three products planned:
 
 **Target market:** Small service businesses in USA, UK, Europe — plumbers, salons, clinics, e-commerce shops.
 
-**Pricing:** Standard/list prices $69/$129/$189 per month (Starter/Growth/Pro). Founding-member discounted rates for the first 10 clients (locked forever): $59/$109/$159 (~14%/15%/16% off) — these are the rates shown on the live site. Payments processed via Paddle.
+**Pricing:** Standard/list prices $69/$129/$250 per month (Starter/Growth/Pro). Founding-member discounted rates for the first 10 clients (locked forever): $59/$109/$200 (~15%/16%/20% off) — these are the rates shown on the live site. Chat limits: 500/1,000/3,000 chats per month. Full feature matrix lives in `Atlyz chat/plans.py` — it is the single source of truth for plan features/limits. Payments processed via Paddle.
 
 **Tech stack:** Python, Flask, Flask-SocketIO, OpenAI API (GPT-4.1-nano, Whisper, TTS nova voice), vanilla JS widget, HTML/CSS dashboard.
 
@@ -119,7 +119,7 @@ SECRET_KEY=...
 ```
 Owner signs up
         ↓
-Enters website URL → scraper.py reads up to 15 pages
+Enters website URL → scraper.py reads up to 25–50 pages (plan-based, see plans.py)
         ↓
 GPT summarizes into knowledge.txt
         ↓
