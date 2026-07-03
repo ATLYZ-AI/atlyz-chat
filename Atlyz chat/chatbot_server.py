@@ -20,6 +20,7 @@ from werkzeug.utils import secure_filename
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
 
 import plans
+from atomic_io import atomic_write as _atomic_write, atomic_write_json as _atomic_write_json
 
 BASE_DIR    = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT   = os.path.dirname(BASE_DIR)   # parent of Atlyz chat/ — where .env lives
@@ -212,8 +213,7 @@ def load_accounts() -> dict:
 def save_accounts(accounts: dict):
     os.makedirs(ACCOUNTS_DIR, exist_ok=True)
     with _disk_lock:
-        with open(ACCOUNTS_FILE, "w", encoding="utf-8") as f:
-            json.dump(accounts, f, indent=2)
+        _atomic_write_json(ACCOUNTS_FILE, accounts)
 
 
 def is_owner_of(bid: str) -> bool:
@@ -442,8 +442,7 @@ def load_uploads_manifest(bid: str) -> list:
 def save_uploads_manifest(bid: str, items: list):
     d = uploads_dir(bid, create=True)
     with _disk_lock:
-        with open(os.path.join(d, UPLOADS_MANIFEST_NAME), "w", encoding="utf-8") as f:
-            json.dump(items, f, indent=2, ensure_ascii=False)
+        _atomic_write_json(os.path.join(d, UPLOADS_MANIFEST_NAME), items, ensure_ascii=False)
 
 
 def uploaded_files(bid: str) -> list:
@@ -456,7 +455,8 @@ def uploaded_files(bid: str) -> list:
     by_stored = {m.get("stored"): m for m in load_uploads_manifest(bid)}
     out = []
     for name in sorted(os.listdir(d)):
-        if name == UPLOADS_MANIFEST_NAME:
+        # skip the manifest and any crash-leftover atomic-write temp files
+        if name == UPLOADS_MANIFEST_NAME or name.startswith(".tmp."):
             continue
         path = os.path.join(d, name)
         if not os.path.isfile(path):
@@ -625,8 +625,7 @@ def _write_sections_file(bid: str, pages: list):
     os.makedirs(config_dir, exist_ok=True)
     path = os.path.join(config_dir, "knowledge_sections.json")
     with _disk_lock:
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(pages, f, indent=2, ensure_ascii=False)
+        _atomic_write_json(path, pages, ensure_ascii=False)
     sections_cache.pop(bid, None)
 
 
@@ -854,8 +853,7 @@ def set_business_config_field(bid: str, key: str, value: str) -> bool:
         lines.append(f"{key} = {value}\n")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with _disk_lock:
-        with open(path, "w", encoding="utf-8") as f:
-            f.writelines(lines)
+        _atomic_write(path, "".join(lines))
     return True
 
 
@@ -914,8 +912,7 @@ def save_conversation(bid: str, session_id: str, session: dict):
             "history":       session.get("history", []),
         }
         with _disk_lock:
-            with open(path, "w", encoding="utf-8") as f:
-                json.dump(record, f, ensure_ascii=False, indent=2)
+            _atomic_write_json(path, record, ensure_ascii=False)
     except Exception as e:
         print(f"[CONV SAVE ERROR] {e}")
 
@@ -965,8 +962,7 @@ def bump_stats(bid: str, chats: int = 0, messages: int = 0, rescrapes: int = 0):
             data["total_rescrapes"]      = data.get("total_rescrapes", 0) + rescrapes
             data["rescrapes_this_month"] = data.get("rescrapes_this_month", 0) + rescrapes
             data["last_active"]          = datetime.now().isoformat()
-            with open(path, "w") as f:
-                json.dump(data, f, indent=2)
+            _atomic_write_json(path, data)
     except Exception as e:
         print(f"[STATS ERROR] {e}")
 
@@ -1706,8 +1702,8 @@ def auth_reset_password():
 def _set_config_field(bid: str, key: str, value):
     cfg = load_chatbot_config(bid)
     cfg[key] = value
-    with open(os.path.join(client_dir(bid), "config", "chatbot_config.json"), "w") as f:
-        json.dump(cfg, f, indent=2)
+    with _disk_lock:
+        _atomic_write_json(os.path.join(client_dir(bid), "config", "chatbot_config.json"), cfg)
 
 
 @app.route("/chatbot/config/<bid>", methods=["POST"])
@@ -1730,8 +1726,8 @@ def save_chatbot_config(bid):
     if "white_label" in data:
         current["white_label"] = bool(data["white_label"]) and plan_features(bid).get("white_label", False)
 
-    with open(os.path.join(client_dir(bid), "config", "chatbot_config.json"), "w") as f:
-        json.dump(current, f, indent=2)
+    with _disk_lock:
+        _atomic_write_json(os.path.join(client_dir(bid), "config", "chatbot_config.json"), current)
     return jsonify({"success": True})
 
 
@@ -2744,8 +2740,8 @@ def setup_create():
         "color_mode":      color_mode,
         "logo_mode":       "default",
     }
-    with open(os.path.join(config_dir, "chatbot_config.json"), "w") as f:
-        json.dump(chatbot_cfg, f, indent=2)
+    with _disk_lock:
+        _atomic_write_json(os.path.join(config_dir, "chatbot_config.json"), chatbot_cfg)
 
     # Link to account
     if account_email:
@@ -3115,21 +3111,22 @@ Keep it factual and concise."""
                 if marker in existing:
                     identity_block = existing[:existing.index(marker)].rstrip() + "\n\n"
 
-            with open(knowledge_path, "w", encoding="utf-8") as f:
-                f.write(identity_block)
-                f.write(f"Source: https://atlyz.com (auto-scraped from local files)\n")
-                f.write(f"Scraped: {len(pages_content)} pages\n\n")
-                f.write(summarized)
+            with _disk_lock:
+                _atomic_write(knowledge_path,
+                              identity_block
+                              + "Source: https://atlyz.com (auto-scraped from local files)\n"
+                              + f"Scraped: {len(pages_content)} pages\n\n"
+                              + summarized)
 
             meta_path = os.path.join(config_dir, "scrape_meta.json")
-            with open(meta_path, "w") as f:
-                json.dump({
+            with _disk_lock:
+                _atomic_write_json(meta_path, {
                     "url":           "https://atlyz.com",
                     "pages_scraped": len(pages_content),
                     "status":        "ok",
                     "timestamp":     datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                     "source":        "local_files",
-                }, f, indent=2)
+                })
 
             knowledge_cache.pop(ATLYZ_BID, None)
             sections_cache.pop(ATLYZ_BID, None)
@@ -3244,12 +3241,10 @@ def seed_demo_business():
             return
         config_dir = os.path.join(base, "config")
         os.makedirs(config_dir, exist_ok=True)
-        with open(os.path.join(config_dir, "business_config.txt"), "w", encoding="utf-8") as f:
-            f.write(_DEMO_BUSINESS_CONFIG)
-        with open(os.path.join(config_dir, "chatbot_config.json"), "w", encoding="utf-8") as f:
-            json.dump(_DEMO_CHATBOT_CONFIG, f, indent=2)
-        with open(os.path.join(config_dir, "knowledge.txt"), "w", encoding="utf-8") as f:
-            f.write(_DEMO_KNOWLEDGE)
+        with _disk_lock:
+            _atomic_write(os.path.join(config_dir, "business_config.txt"), _DEMO_BUSINESS_CONFIG)
+            _atomic_write_json(os.path.join(config_dir, "chatbot_config.json"), _DEMO_CHATBOT_CONFIG)
+            _atomic_write(os.path.join(config_dir, "knowledge.txt"), _DEMO_KNOWLEDGE)
         knowledge_cache.pop(DEMO_BID, None)
         sections_cache.pop(DEMO_BID, None)
         print(f"[DEMO] Seeded demo business {DEMO_BID!r} ✓")

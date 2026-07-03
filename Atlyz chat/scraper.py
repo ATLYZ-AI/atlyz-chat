@@ -13,6 +13,8 @@ from urllib.parse import urljoin, urlparse
 from bs4 import BeautifulSoup, NavigableString, Tag
 from dotenv import load_dotenv
 
+from atomic_io import atomic_write, atomic_write_json
+
 load_dotenv()
 
 # Pages worth scraping — most shops have these
@@ -460,17 +462,16 @@ def save_scraped_knowledge(business_id: str, scraped: dict, clients_dir: str = "
 
         # AI-ready summary (what the bot reads as scraped knowledge)
         knowledge_path = os.path.join(config_dir, "knowledge.txt")
-        with open(knowledge_path, "w", encoding="utf-8") as f:
-            f.write(f"Source: {scraped['url']}\n")
-            f.write(f"Scraped: {scraped['pages_scraped']} pages\n\n")
-            f.write(scraped["content"])
+        atomic_write(knowledge_path,
+                     f"Source: {scraped['url']}\n"
+                     f"Scraped: {scraped['pages_scraped']} pages\n\n"
+                     + scraped["content"])
 
         # Raw per-page text — "scraped pages (knowledge)" archive
         raw_pages = scraped.get("raw_pages", "")
         scraped_path = os.path.join(config_dir, "scraped_pages.txt")
         if raw_pages:
-            with open(scraped_path, "w", encoding="utf-8") as f:
-                f.write(raw_pages)
+            atomic_write(scraped_path, raw_pages)
         elif os.path.exists(scraped_path):
             os.remove(scraped_path)
 
@@ -479,21 +480,19 @@ def save_scraped_knowledge(business_id: str, scraped: dict, clients_dir: str = "
         sections = scraped.get("sections", [])
         sections_path = os.path.join(config_dir, "knowledge_sections.json")
         if sections:
-            with open(sections_path, "w", encoding="utf-8") as f:
-                json.dump(sections, f, indent=2, ensure_ascii=False)
+            atomic_write_json(sections_path, sections, ensure_ascii=False)
         elif os.path.exists(sections_path):
             os.remove(sections_path)
 
         meta_path = os.path.join(config_dir, "scrape_meta.json")
-        with open(meta_path, "w") as f:
-            json.dump({
-                "url":           scraped["url"],
-                "pages_scraped": scraped["pages_scraped"],
-                "status":        scraped["status"],
-                "brand_color":   scraped.get("brand_color", ""),
-                "content_hash":  scraped.get("content_hash", ""),
-                "timestamp":     time.strftime("%Y-%m-%d %H:%M:%S")
-            }, f, indent=2)
+        atomic_write_json(meta_path, {
+            "url":           scraped["url"],
+            "pages_scraped": scraped["pages_scraped"],
+            "status":        scraped["status"],
+            "brand_color":   scraped.get("brand_color", ""),
+            "content_hash":  scraped.get("content_hash", ""),
+            "timestamp":     time.strftime("%Y-%m-%d %H:%M:%S")
+        })
 
         return True
     except Exception as e:
