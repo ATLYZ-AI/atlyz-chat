@@ -676,15 +676,28 @@ _STOPWORDS = frozenset({
 _WORD_RE       = re.compile(r"[a-z0-9]+")
 _W_HEADING     = 3      # heading keyword hit weight
 _W_SUBHEAD     = 2      # subheading keyword hit weight
+_W_TITLE       = 2      # page-title hit weight (topics that live in the title: Careers, About…)
 _W_TEXT        = 1      # light weight on the lead of the section body
 _TEXT_LEAD_CHARS = 400  # only the first part of the text is scored
 
 
 def _stem(tok: str) -> str:
-    """Crude suffix stripper so price↔pricing, ship↔shipping, return↔returns match."""
-    for suf in ("ing", "ed", "es", "s"):
-        if tok.endswith(suf) and len(tok) - len(suf) >= 3:
-            return tok[: -len(suf)]
+    """Crude suffix stripper so price↔pricing↔prices, role↔roles, hire↔hiring
+    land on the same stem. "es" is only a suffix after sibilants (boxes,
+    matches) — otherwise just the "s" comes off (roles→role, not rol≠role) —
+    and a trailing silent "e" is dropped so verb/noun forms converge."""
+    if tok.endswith("ing") and len(tok) - 3 >= 3:
+        tok = tok[:-3]
+    elif tok.endswith("ed") and len(tok) - 2 >= 3:
+        tok = tok[:-2]
+    elif tok.endswith("ies") and len(tok) - 3 >= 3:
+        tok = tok[:-3] + "y"                       # policies→policy, companies→company
+    elif tok.endswith(("ses", "xes", "zes", "ches", "shes")) and len(tok) - 2 >= 3:
+        tok = tok[:-2]                             # boxes→box, matches→match
+    elif tok.endswith("s") and not tok.endswith("ss") and len(tok) - 1 >= 3:
+        tok = tok[:-1]                             # roles→role, careers→career
+    if tok.endswith("e") and len(tok) - 1 >= 3:
+        tok = tok[:-1]                             # role→rol, hire→hir, price→pric
     return tok
 
 
@@ -694,24 +707,28 @@ def _stem_set(text: str) -> set:
 
 
 def _overlap(query_stems: set, target_stems: set) -> int:
-    """Count query stems hitting the target — exact stem match, or a shared 4-char
-    prefix (generous, catches near-misses the stemmer leaves behind)."""
+    """Count query stems hitting the target — exact stem match, or a shared
+    prefix (4 chars, or the whole stem for valid 3-char stems like rol/hir —
+    generous, catches near-misses the stemmer leaves behind)."""
     if not query_stems or not target_stems:
         return 0
     hits = 0
     for q in query_stems:
         if q in target_stems:
             hits += 1
-        elif len(q) >= 4 and any(len(t) >= 4 and t[:4] == q[:4] for t in target_stems):
-            hits += 1
+        else:
+            n = 4 if len(q) >= 4 else len(q)
+            if n >= 3 and any(len(t) >= n and t[:n] == q[:n] for t in target_stems):
+                hits += 1
     return hits
 
 
 def _score_section(query_stems: set, sec: dict) -> int:
     h  = _overlap(query_stems, _stem_set(sec.get("heading", "")))
     sh = _overlap(query_stems, _stem_set(" ".join(sec.get("subheadings", []))))
+    ti = _overlap(query_stems, _stem_set(sec.get("page_title", "")))
     tx = _overlap(query_stems, _stem_set((sec.get("text", "") or "")[:_TEXT_LEAD_CHARS]))
-    return _W_HEADING * h + _W_SUBHEAD * sh + _W_TEXT * tx
+    return _W_HEADING * h + _W_SUBHEAD * sh + _W_TITLE * ti + _W_TEXT * tx
 
 
 def select_sections(message: str, sections: list) -> list:
@@ -731,7 +748,16 @@ def select_sections(message: str, sections: list) -> list:
     content = [pair for pair in scored if pair[1].get("level", 0) > 0]
     pool = content if content else scored          # only use lead/nav if nothing else hit
     pool.sort(key=lambda pair: pair[0], reverse=True)   # key= avoids comparing dicts on ties
-    return [sec for _, sec in pool[:MAX_CANDIDATE_SECTIONS]]
+    picked = pool[:MAX_CANDIDATE_SECTIONS]
+    # Don't cut same-score sections just because their page came later in the
+    # crawl: extend through the tie at the boundary (hard-capped at 2x — the
+    # pack budget still bounds what actually reaches the prompt).
+    boundary = picked[-1][0] if picked else 0
+    for score, sec in pool[MAX_CANDIDATE_SECTIONS:]:
+        if score != boundary or len(picked) >= 2 * MAX_CANDIDATE_SECTIONS:
+            break
+        picked.append((score, sec))
+    return [sec for _, sec in picked]
 
 
 def pack_sections(sections: list, budget: int) -> str:
@@ -1070,15 +1096,26 @@ def ai_chat_response(message: str, bid: str, session: dict, knowledge: str, conf
     # knowledge_sections.json, keyword-narrow it to the handful of sections most
     # likely to hold the answer and feed only those as WEBSITE KNOWLEDGE, packed
     # whole within the same budget. Falls back to the flat knowledge.txt summary
-    # when sections are missing (older clients, atlyz/demo) or nothing matched, so
-    # the bot never answers with nothing. No extra LLM call — the answer model does
-    # the final relevance pick as it writes the reply below.
+    # when sections are missing (older clients, atlyz/demo) or nothing matched.
+    # A weak match (best score below a single heading hit) keeps the flat
+    # summary in the prompt alongside the sections — curated-only content (e.g.
+    # a CAREERS block) must never be silently dropped by a few stray text hits.
+    # No extra LLM call — the answer model does the final relevance pick below.
     website_knowledge = flat_fallback
     selected = select_sections(message, load_sections(bid))
     if selected:
-        packed = pack_sections(selected, kbudget)
-        if packed:
+        # "Strong" needs two corroborating signals (e.g. heading + page title),
+        # not one lone heading keyword — a blog post titled "the cost of X" must
+        # not knock the curated pricing block out of a "how much does it cost?"
+        # prompt.
+        strong = (_score_section(_stem_set(message), selected[0])
+                  >= _W_HEADING + _W_TITLE)
+        packed = pack_sections(selected, kbudget if strong else kbudget // 2)
+        if packed and strong:
             website_knowledge = packed
+        elif packed:
+            extra = flat_fallback[: max(kbudget - len(packed) - 2, 0)]
+            website_knowledge = f"{packed}\n\n{extra}".strip() if extra else packed
 
     owner_section     = owner_info if owner_info else "(No owner-provided info yet.)"
     knowledge_section = website_knowledge if website_knowledge else "(No scraped website knowledge yet.)"
