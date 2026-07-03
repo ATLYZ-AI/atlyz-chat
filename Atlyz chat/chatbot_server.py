@@ -1032,6 +1032,9 @@ def get_or_load_session(session_id: str, bid: str = "") -> dict:
         "started_at":    record.get("started_at") if record else datetime.now().isoformat(),
         "config":        config,
         "rehydrated":    record is not None,
+        # A saved record only exists once a real message was sent, so a
+        # rehydrated session was already counted in a previous run.
+        "counted":       record is not None,
     }
     return sessions[session_id]
 
@@ -1305,9 +1308,8 @@ def chat_start():
         "started_at":    datetime.now().isoformat(),
         "config":        config,
         "over_limit":    over_limit,
+        "counted":       False,
     }
-    if not over_limit:
-        bump_stats(bid, chats=1)
 
     white_label  = bool(config.get("white_label")) and feats.get("white_label", False)
     logo_fname, _ = logo_info(bid)
@@ -1398,7 +1400,13 @@ def chat_message():
         session["history"] = session["history"][-50:]
 
     save_conversation(bid, session_id, session)
-    bump_stats(bid, messages=1)
+    # A chat is counted on the first real customer message of a conversation,
+    # not at /chat/start, so widget loads that never talk don't burn quota.
+    if not session.get("counted"):
+        session["counted"] = True
+        bump_stats(bid, chats=1, messages=1)
+    else:
+        bump_stats(bid, messages=1)
 
     return jsonify({"reply": reply, "action": action, "language": language, "session_id": session_id})
 
