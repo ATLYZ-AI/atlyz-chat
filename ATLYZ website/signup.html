@@ -77,6 +77,17 @@ nav{position:fixed;top:20px;left:50%;transform:translateX(-50%);z-index:200;disp
 .terms-label input[type="checkbox"]{width:16px;height:16px;flex-shrink:0;margin-top:2px;accent-color:#F3F4F6;cursor:pointer}
 .terms-label a{color:var(--accent);text-decoration:none}
 .terms-label a:hover{text-decoration:underline}
+
+/* ─── MOBILE-ONLY FIXES (≤768px — desktop untouched) ─── */
+@media(max-width:768px){
+  /* fixed-position orbs overhanging the right edge expand the mobile
+     layout viewport and push the nav offscreen; absolute positioning
+     keeps their look but lets the root overflow clip apply */
+  body{position:relative}
+  .orb{position:absolute}
+  /* 16px stops iOS Safari auto-zoom on focus */
+  .field input,.field textarea,.field select{font-size:16px}
+}
 </style>
 <link rel="stylesheet" href="atlyz.css">
 </head>

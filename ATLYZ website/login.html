@@ -68,6 +68,17 @@ nav{position:fixed;top:20px;left:50%;transform:translateX(-50%);z-index:200;disp
 .pass-wrap input{padding:11px 44px 11px 14px}
 .pass-toggle{position:absolute;top:50%;right:8px;transform:translateY(-50%);background:none;border:none;padding:6px;cursor:pointer;color:var(--muted2);display:flex;align-items:center;justify-content:center;border-radius:6px;transition:color .15s}
 .pass-toggle:hover{color:var(--text)}
+
+/* ─── MOBILE-ONLY FIXES (≤768px — desktop untouched) ─── */
+@media(max-width:768px){
+  /* fixed-position orbs overhanging the right edge expand the mobile
+     layout viewport and push the nav offscreen; absolute positioning
+     keeps their look but lets the root overflow clip apply */
+  body{position:relative}
+  .orb{position:absolute}
+  /* 16px stops iOS Safari auto-zoom on focus */
+  .field input,.field textarea,.field select{font-size:16px}
+}
 </style>
 <link rel="stylesheet" href="atlyz.css">
 </head>

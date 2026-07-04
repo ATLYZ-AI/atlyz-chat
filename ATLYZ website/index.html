@@ -1034,6 +1034,14 @@ footer{
 @keyframes la-undraw-58 {from{stroke-dashoffset:0}to{stroke-dashoffset:58.26}}
 @keyframes la-undraw-62 {from{stroke-dashoffset:0}to{stroke-dashoffset:62}}
 
+/* ─── MOBILE-ONLY FIXES (≤768px — desktop untouched) ─── */
+@media(max-width:768px){
+  /* keep decorative glows inside the screen so the mobile layout
+     viewport doesn't expand and mis-center the fixed nav */
+  .la-section-glow,.cta-bg{max-width:100%}
+  /* 16px stops iOS Safari auto-zoom on focus */
+  input.cta-email-input{font-size:16px}
+}
 </style>
 <link rel="stylesheet" href="atlyz.css">
 </head>

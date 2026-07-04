@@ -321,3 +321,19 @@ footer{position:relative;z-index:var(--z-base);padding:56px 24px 36px;max-width:
 /* Secondary link shown in .nav-right alongside the "Start free" CTA. */
 .nav-signin{color:var(--muted);text-decoration:none;font-size:13px;font-weight:600;padding:7px 14px;border-radius:100px;border:1px solid transparent;transition:.2s;font-family:'Outfit',sans-serif;white-space:nowrap}
 .nav-signin:hover{color:var(--text);border-color:var(--border-h)}
+
+/* ─────────────── MOBILE-ONLY FIXES (≤768px — desktop untouched) ─────────────── */
+@media(max-width:768px){
+  /* Decorative glows wider than the screen expand the mobile layout viewport,
+     which mis-centers the fixed nav and pushes the hamburger offscreen. */
+  html{overflow-x:hidden;overflow-x:clip}
+  /* Bigger touch targets. Hamburger padding+negative margin grows the hit
+     area without moving anything (the button has no background/border). */
+  button.hamburger{padding:12px;margin:-8px}
+  .nav-links.open a{padding:8px 0}
+  .foot-col a{padding:4px 0}
+  /* 16px minimum stops iOS Safari auto-zoom on focus. The explicit width
+     caps the input's intrinsic size (20-char default) so the bigger font
+     doesn't widen the footer; flex:1 still stretches it to fill the row. */
+  input.foot-nl-input{font-size:16px;width:200px}
+}

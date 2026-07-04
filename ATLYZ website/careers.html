@@ -352,6 +352,13 @@ footer p{font-size:13px;color:var(--muted)}
 .foot-bottom p{font-size:12px;color:var(--muted)}
 .foot-mono{font-family:'JetBrains Mono',monospace;color:#2b2b2b;font-size:11px}
 @media(max-width:768px){.foot-top{flex-direction:column;gap:32px}}
+
+/* ─── MOBILE-ONLY FIXES (≤768px — desktop untouched) ─── */
+@media(max-width:768px){
+  /* keep decorative glow inside the screen so the mobile layout
+     viewport doesn't expand and mis-center the fixed nav */
+  .page-hero-glow{max-width:100%}
+}
 </style>
 <footer>
   <div class="foot-top">

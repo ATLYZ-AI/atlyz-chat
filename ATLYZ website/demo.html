@@ -179,6 +179,13 @@ footer p{font-size:13px;color:var(--muted)}
 .reveal{opacity:0;transform:translateY(24px);transition:opacity .7s cubic-bezier(0.32,0.72,0,1),transform .7s cubic-bezier(0.32,0.72,0,1)}
 .reveal.visible{opacity:1;transform:translateY(0)}
 
+
+/* ─── MOBILE-ONLY FIXES (≤768px — desktop untouched) ─── */
+@media(max-width:768px){
+  /* keep decorative glow inside the screen so the mobile layout
+     viewport doesn't expand and mis-center the fixed nav */
+  .cta-glow{max-width:100%}
+}
 </style>
 <link rel="stylesheet" href="atlyz.css">
 </head>
