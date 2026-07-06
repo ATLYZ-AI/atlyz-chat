@@ -1027,12 +1027,11 @@ footer{
   animation:la-ring 1.50s cubic-bezier(.4,0,.15,1) 1.55s both
 }
 
-/* undraw keyframes for bottom logo reverse cycle */
-@keyframes la-unpop     {from{transform:scale(1)}to{transform:scale(0)}}
-@keyframes la-undraw-ring{from{stroke-dashoffset:0}to{stroke-dashoffset:276.46}}
-@keyframes la-undraw-52 {from{stroke-dashoffset:0}to{stroke-dashoffset:52.2}}
-@keyframes la-undraw-58 {from{stroke-dashoffset:0}to{stroke-dashoffset:58.26}}
-@keyframes la-undraw-62 {from{stroke-dashoffset:0}to{stroke-dashoffset:62}}
+/* exit keyframes for bottom logo — ring keeps sweeping forward
+   (dashoffset continues past 0 into negative = gap chases the stroke
+   in the same direction it was drawn), logo dissolves via opacity */
+@keyframes la-ring-exit{from{stroke-dashoffset:0}to{stroke-dashoffset:-276.46}}
+@keyframes la-fade-out{from{opacity:1}to{opacity:0}}
 
 /* ─── MOBILE-ONLY FIXES (≤768px — desktop untouched) ─── */
 @media(max-width:768px){
@@ -1815,7 +1814,7 @@ function laReplay(svgId){
     el.style.animation='';
   });
 }
-// ── BOTTOM LOGO: formation → hold → reverse → hold → loop ──────────
+// ── BOTTOM LOGO: formation → hold → ring sweeps on + fade out → loop ──
 (function(){
   var svg = document.getElementById('la-bottom');
   if (!svg) return;
@@ -1850,17 +1849,12 @@ function laReplay(svgId){
   };
   var FORM_DONE = 4400, HOLD_FWD = 900;
 
-  // Reverse timing
-  var R = {
-    circle:  {dur:1800,delay:0},
-    dotTipL: {dur:500,delay:380}, dotTipLc:{dur:500,delay:400},
-    dotTipC: {dur:500,delay:420}, dotTipRc:{dur:500,delay:400}, dotTipR:{dur:500,delay:380},
-    dotMidL: {dur:500,delay:760}, dotMidC:{dur:500,delay:780},  dotMidR:{dur:500,delay:760},
-    lineL:   {dur:950,delay:980}, lineLc:{dur:900,delay:980},
-    lineC:   {dur:850,delay:980}, lineRc:{dur:900,delay:980},   lineR:{dur:950,delay:980},
-    dotRoot: {dur:600,delay:1820},
+  // Exit timing — ring continues forward while whole logo dissolves
+  var X = {
+    circle: {dur:1500,delay:0},
+    fade:   {dur:1000,delay:450},
   };
-  var REV_DONE = 2420, HOLD_REV = 500;
+  var EXIT_DONE = 1500, HOLD_EXIT = 500;
 
   function animateForward(){
     var be='cubic-bezier(.34,1.56,.64,1)', le='cubic-bezier(.4,0,.2,1)', ce='cubic-bezier(.4,0,.15,1)';
@@ -1881,38 +1875,24 @@ function laReplay(svgId){
     setAnim(q('.la-circle'),     'la-ring', F.circle.dur,  F.circle.delay,  ce);
   }
 
-  function animateReverse(){
-    var ei='ease-in', ce='cubic-bezier(.6,0,.8,1)';
-    svg.querySelectorAll(elSel).forEach(function(el){ el.style.animation='none'; });
-    svg.getBoundingClientRect();
-    setAnim(q('.la-circle'),     'la-undraw-ring', R.circle.dur,  R.circle.delay,  ce);
-    setAnim(q('.la-dot-tip-l'),  'la-unpop', R.dotTipL.dur, R.dotTipL.delay, ei);
-    setAnim(q('.la-dot-tip-lc'), 'la-unpop', R.dotTipLc.dur,R.dotTipLc.delay,ei);
-    setAnim(q('.la-dot-tip-c'),  'la-unpop', R.dotTipC.dur, R.dotTipC.delay, ei);
-    setAnim(q('.la-dot-tip-rc'), 'la-unpop', R.dotTipRc.dur,R.dotTipRc.delay,ei);
-    setAnim(q('.la-dot-tip-r'),  'la-unpop', R.dotTipR.dur, R.dotTipR.delay, ei);
-    setAnim(q('.la-dot-mid-l'),  'la-unpop', R.dotMidL.dur, R.dotMidL.delay, ei);
-    setAnim(q('.la-dot-mid-c'),  'la-unpop', R.dotMidC.dur, R.dotMidC.delay, ei);
-    setAnim(q('.la-dot-mid-r'),  'la-unpop', R.dotMidR.dur, R.dotMidR.delay, ei);
-    setAnim(q('.la-line-l'),     'la-undraw-52', R.lineL.dur, R.lineL.delay,  ei);
-    setAnim(q('.la-line-lc'),    'la-undraw-58', R.lineLc.dur,R.lineLc.delay, ei);
-    setAnim(q('.la-line-c'),     'la-undraw-62', R.lineC.dur, R.lineC.delay,  ei);
-    setAnim(q('.la-line-rc'),    'la-undraw-58', R.lineRc.dur,R.lineRc.delay, ei);
-    setAnim(q('.la-line-r'),     'la-undraw-52', R.lineR.dur, R.lineR.delay,  ei);
-    setAnim(q('.la-dot-root'),   'la-unpop', R.dotRoot.dur, R.dotRoot.delay,  ei);
+  function animateExit(){
+    // no reset here — lines/dots must stay formed and fade out in place
+    setAnim(q('.la-circle'), 'la-ring-exit', X.circle.dur, X.circle.delay, 'cubic-bezier(.6,0,.8,1)');
+    svg.style.animation = 'la-fade-out '+X.fade.dur+'ms ease-out '+X.fade.delay+'ms normal both';
   }
 
   function runCycle(){
     timers.forEach(clearTimeout); timers = [];
     resetEls();
+    svg.style.animation='';   // clear exit fade before children repaint, so no formed-logo flash
     svg.classList.remove('la-idle');
     animateForward();
     after(function(){ svg.classList.add('la-idle'); }, FORM_DONE - 200);
     after(function(){
       svg.classList.remove('la-idle');
       after(function(){
-        animateReverse();
-        after(runCycle, REV_DONE + HOLD_REV);
+        animateExit();
+        after(runCycle, EXIT_DONE + HOLD_EXIT);
       }, 300);
     }, FORM_DONE + HOLD_FWD);
   }
