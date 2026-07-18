@@ -851,6 +851,12 @@ def plan_features(bid: str) -> dict:
 
 # Plans that grant a live chatbot. Activation is gated by plan_is_active() below.
 PAID_PLANS = {"starter", "growth", "pro"}
+# Free plans go live immediately with no Paddle checkout (plan_status is written
+# as "active" at signup — see setup_create). They still carry every per-plan cap
+# from plans.py (chats/re-scrapes/uploads), enforced exactly like the paid tiers.
+FREE_PLANS = {"free"}
+# Any plan that may serve live chats once its plan_status is active.
+LIVE_PLANS = PAID_PLANS | FREE_PLANS
 
 # The company's own demo bots are never paying customers — always live.
 # stride_sneakers powers the public demo at atlyz.com/demo (seeded on startup).
@@ -886,17 +892,19 @@ def set_business_config_field(bid: str, key: str, value: str) -> bool:
 def plan_is_active(bid: str) -> bool:
     """True if this business may serve live chats.
 
-    A business is active when it has a paid plan AND its subscription is active.
+    A business is active when it holds a live plan (paid tier, or the no-payment
+    Free tier) AND its plan_status is active.
     `plan_status` semantics:
       - "active"                         → live
       - missing (legacy pre-webhook biz) → live (grandfathered)
       - "pending"/"canceled"/"past_due"  → blocked (no verified payment)
+    Free plans are written straight to "active" at signup (no Paddle checkout).
     """
     if bid in ALWAYS_ACTIVE_BIDS:
         return True
     cfg    = load_business_config(bid)
     plan   = (cfg.get("plan", "") or "").strip().lower()
-    if plan not in PAID_PLANS:
+    if plan not in LIVE_PLANS:
         return False
     status = (cfg.get("plan_status", "") or "").strip().lower()
     return status in ("", "active")
@@ -2734,9 +2742,10 @@ def setup_create():
         f.write(f"owner_email = {owner_email}\n")
         f.write(f"website = {website_url}\n")
         f.write(f"plan = {plan}\n")
-        # New businesses start unpaid — the chatbot stays blocked until Paddle
-        # confirms payment via the /webhooks/paddle endpoint (sets plan_status=active).
-        f.write("plan_status = pending\n")
+        # Free plans have no checkout — activate immediately. Paid plans start
+        # unpaid: the chatbot stays blocked until Paddle confirms payment via the
+        # /webhooks/paddle endpoint (which sets plan_status=active).
+        f.write(f"plan_status = {'active' if plan in FREE_PLANS else 'pending'}\n")
         if password:
             f.write(f"owner_password_hash = {generate_password_hash(password)}\n")
 

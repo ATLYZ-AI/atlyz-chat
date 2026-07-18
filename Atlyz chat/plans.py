@@ -9,6 +9,19 @@
 MB = 1024 * 1024
 
 PLANS = {
+    "free": {
+        "label":         "Free",
+        "max_websites":  1,
+        "monthly_chats": 100,
+        "rescrapes_per_month": 2,
+        "upload_bytes_limit": int(0.5 * MB),
+        "lead_capture":  False,
+        "analytics":     False,
+        "white_label":   False,
+        "custom_logo":   True,
+        "auto_color":    True,
+        "scrape_pages":  25,
+    },
     "starter": {
         "label":         "Starter",
         "max_websites":  1,

@@ -284,6 +284,7 @@ nav{position:fixed;top:20px;left:50%;transform:translateX(-50%);z-index:200;disp
             <option value="starter">Starter — $59/mo (Founding Rate)</option>
             <option value="growth">Growth — $109/mo (Founding Rate)</option>
             <option value="pro">Pro — $200/mo (Founding Rate)</option>
+            <option value="free">Free — $0/mo · 100 chats</option>
           </select>
         </div>
       </div>
@@ -582,6 +583,8 @@ var chosenPlan  = 'starter';
 var embedCode   = '';
 
 var PLANS = {
+  free:    { name: 'Free',    price: '$0',   priceId: null, chats: '100 AI conversations per month',   monthly_limit: 100,
+    features: ['100 AI conversations per month', 'Reads your website automatically (25 pages)', 'Full widget customization & your branding'] },
   starter: { name: 'Starter', price: '$59',  priceId: 'pri_01ktv8m6sc51nacw4t6afpkbrr', chats: '500 AI conversations per month',   monthly_limit: 500,
     features: ['500 AI conversations per month', 'Full widget customization & your branding'] },
   growth:  { name: 'Growth',  price: '$109', priceId: 'pri_01ktv9m3efz4bn96xk3sfs9g67', chats: '1,000 AI conversations per month', monthly_limit: 1000,
@@ -842,6 +845,19 @@ function createChatbot(){
   if(gl) gl.href = guideHref;
   var gb = document.getElementById('guide-btn');
   if(gb) gb.href = guideHref;
+
+  // Free plan: no checkout — the backend already activated it at /setup/create.
+  // Skip the payment step and reveal the live view straight away.
+  if(chosenPlan === 'free'){
+    document.getElementById('pay-view').style.display = 'none';
+    document.getElementById('live-view').style.display = '';
+    var freeMsg = document.getElementById('plan-active-msg');
+    if(freeMsg) freeMsg.style.display = '';
+    updateIndicator(3);
+    setProgress(100);
+    showStep('step-3');
+    return;
+  }
 
   // Payment step first — embed code is revealed after "Pay & go live"
   var plan = PLANS[chosenPlan] || PLANS.starter;
