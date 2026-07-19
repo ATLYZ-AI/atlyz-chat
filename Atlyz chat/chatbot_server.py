@@ -11,7 +11,7 @@ import hmac
 import hashlib
 import secrets
 import threading
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import requests
 from dotenv import load_dotenv
 from flask import Flask, request, jsonify, render_template, send_from_directory
@@ -889,6 +889,37 @@ def set_business_config_field(bid: str, key: str, value: str) -> bool:
     return True
 
 
+def _parse_paddle_dt(iso: str):
+    """Parse a Paddle ISO-8601 timestamp (UTC, e.g. '2026-08-19T10:30:00Z') to an
+    aware datetime, or None if empty/unparseable. Naive inputs are treated as UTC
+    so comparisons never mix aware/naive."""
+    s = (iso or "").strip()
+    if not s:
+        return None
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(s)
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def _access_until_passed(iso: str) -> bool:
+    """True once a stored cancellation grace date has elapsed. Empty/unparseable
+    dates return False (fail open) so a bad value never cuts off a paying customer
+    early — plan_status stays the primary gate."""
+    dt = _parse_paddle_dt(iso)
+    return dt is not None and datetime.now(timezone.utc) >= dt
+
+
+def _access_until_in_future(iso: str) -> bool:
+    """True when `iso` is a valid timestamp still in the future — i.e. a usable
+    end-of-billing-period date to keep serving until."""
+    dt = _parse_paddle_dt(iso)
+    return dt is not None and dt > datetime.now(timezone.utc)
+
+
 def plan_is_active(bid: str) -> bool:
     """True if this business may serve live chats.
 
@@ -899,6 +930,11 @@ def plan_is_active(bid: str) -> bool:
       - missing (legacy pre-webhook biz) → live (grandfathered)
       - "pending"/"canceled"/"past_due"  → blocked (no verified payment)
     Free plans are written straight to "active" at signup (no Paddle checkout).
+
+    A cancellation keeps plan_status "active" but stamps `access_until` with the
+    end of the paid-for billing period (honors the "access until end of billing
+    period" cancellation term). Access lapses here on read once that date passes —
+    no scheduled job, same on-read pattern as the monthly counter reset.
     """
     if bid in ALWAYS_ACTIVE_BIDS:
         return True
@@ -907,7 +943,12 @@ def plan_is_active(bid: str) -> bool:
     if plan not in LIVE_PLANS:
         return False
     status = (cfg.get("plan_status", "") or "").strip().lower()
-    return status in ("", "active")
+    if status not in ("", "active"):
+        return False
+    access_until = (cfg.get("access_until", "") or "").strip()
+    if access_until and _access_until_passed(access_until):
+        return False
+    return True
 
 
 def logo_info(bid: str):
@@ -2924,6 +2965,52 @@ def _resolve_webhook_business(data: dict, email: str) -> str:
     return ""
 
 
+def _has_scheduled_cancel(data: dict) -> bool:
+    """True when the subscription carries a scheduled cancel-at-period-end (Paddle's
+    default cancellation: fired on subscription.updated, status still active)."""
+    sched = (data.get("data", {}) or {}).get("scheduled_change") or {}
+    return isinstance(sched, dict) and (sched.get("action") or "").strip().lower() == "cancel"
+
+
+def _cancel_access_until(data: dict) -> str:
+    """Best-effort end of the paid-for billing period from a cancellation payload,
+    so the bot keeps serving until the period the customer already paid for ends.
+    Prefers a scheduled cancel's effective_at, then current_billing_period.ends_at,
+    then next_billed_at. Returns '' when the payload carries no such date."""
+    obj   = data.get("data", {}) or {}
+    sched = obj.get("scheduled_change") or {}
+    if isinstance(sched, dict) and (sched.get("action") or "").strip().lower() == "cancel" and sched.get("effective_at"):
+        return str(sched["effective_at"]).strip()
+    cbp = obj.get("current_billing_period") or {}
+    if isinstance(cbp, dict) and cbp.get("ends_at"):
+        return str(cbp["ends_at"]).strip()
+    if obj.get("next_billed_at"):
+        return str(obj["next_billed_at"]).strip()
+    return ""
+
+
+def _apply_cancellation(bid: str, data: dict):
+    """Handle a cancellation by honoring the paid-for billing period.
+
+    Keeps plan_status "active" and stamps access_until with the period end, so the
+    bot stays live until then (plan_is_active blocks once it passes). Falls back to
+    an access_until already stored from an earlier scheduled-cancel event when this
+    payload lacks a date; blocks immediately only when no future end date is known
+    at all (a true immediate cancel, or the period is already over)."""
+    access_until = _cancel_access_until(data)
+    if not _access_until_in_future(access_until):
+        stored       = (load_business_config(bid).get("access_until", "") or "").strip()
+        access_until = stored if _access_until_in_future(stored) else ""
+    if access_until:
+        set_business_config_field(bid, "plan_status", "active")
+        set_business_config_field(bid, "access_until", access_until)
+        _log_webhook(f"CANCEL-SCHEDULED business={bid} access_until={access_until}")
+    else:
+        set_business_config_field(bid, "plan_status", "canceled")
+        set_business_config_field(bid, "access_until", "")
+        _log_webhook(f"DEACTIVATED business={bid} status=canceled")
+
+
 @app.route("/webhooks/paddle", methods=["POST"])
 def paddle_webhook():
     raw_body  = request.get_data()
@@ -2953,8 +3040,8 @@ def paddle_webhook():
     _log_webhook(f"event={event_type} status={sub_status or '-'} email={email or '-'} business={bid or 'UNRESOLVED'}")
 
     SUB_ACTIVATE  = {"subscription.activated", "subscription.created", "subscription.resumed"}
-    DEACTIVATE    = {"subscription.canceled": "canceled", "subscription.past_due": "past_due",
-                     "subscription.paused": "paused"}
+    # Immediate-block events — a payment problem, not a paid-through cancellation.
+    BLOCK_NOW     = {"subscription.past_due": "past_due", "subscription.paused": "paused"}
     LIVE_STATUSES = {"active", "trialing"}
 
     if not bid:
@@ -2973,17 +3060,34 @@ def paddle_webhook():
         go_live = None
 
     if go_live is True:
+        # Payment confirmed (first charge OR resubscribe): go live and drop any
+        # pending cancellation, so resubscribing before access_until fully reverses
+        # a scheduled cancel.
         plan = _plan_from_paddle_items(data) or business_plan(bid)
         set_business_config_field(bid, "plan", plan)
         set_business_config_field(bid, "plan_status", "active")
+        set_business_config_field(bid, "access_until", "")
         _log_webhook(f"ACTIVATED business={bid} plan={plan}")
     elif go_live is False:
         set_business_config_field(bid, "plan_status", sub_status or "inactive")
         _log_webhook(f"BLOCKED business={bid} status={sub_status or 'inactive'}")
-    elif event_type in DEACTIVATE:
-        status = DEACTIVATE[event_type]
+    elif event_type == "subscription.canceled":
+        # Honor the paid-for billing period instead of cutting access at once.
+        _apply_cancellation(bid, data)
+    elif event_type in BLOCK_NOW:
+        status = BLOCK_NOW[event_type]
         set_business_config_field(bid, "plan_status", status)
         _log_webhook(f"DEACTIVATED business={bid} status={status}")
+    elif event_type == "subscription.updated":
+        # Scheduled cancel-at-period-end (Paddle default): record the end date but
+        # keep serving. If a previously scheduled cancel was reversed (still active,
+        # nothing scheduled), drop access_until so it won't expire.
+        if _has_scheduled_cancel(data):
+            _apply_cancellation(bid, data)
+        elif sub_status in LIVE_STATUSES and (load_business_config(bid).get("access_until", "") or "").strip():
+            set_business_config_field(bid, "plan_status", "active")
+            set_business_config_field(bid, "access_until", "")
+            _log_webhook(f"CANCEL-REVERSED business={bid}")
 
     return jsonify({"ok": True, "matched": True, "business_id": bid})
 
