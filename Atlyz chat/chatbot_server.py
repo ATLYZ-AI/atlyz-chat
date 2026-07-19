@@ -10,6 +10,7 @@ import csv
 import hmac
 import hashlib
 import secrets
+import shutil
 import threading
 from datetime import datetime, timedelta, timezone
 import requests
@@ -2489,6 +2490,90 @@ def read_faqs(bid: str) -> list:
     return faqs[:10]
 
 
+# Clients that must never be deleted from the admin panel: the first-party site
+# bot (your own account) and the seeded public demo store.
+UNDELETABLE_BIDS = ALWAYS_ACTIVE_BIDS
+
+
+def _purge_sessions_for(bid: str):
+    """Drop any in-memory chat sessions belonging to a deleted business."""
+    for sid in [s for s, sess in sessions.items() if sess.get("business_id") == bid]:
+        sessions.pop(sid, None)
+
+
+def _unlink_bid_from_accounts(bid: str):
+    """Remove `bid` from every account's businesses list in accounts.json."""
+    accounts = load_accounts()
+    changed  = False
+    for acct in accounts.values():
+        biz = acct.get("businesses")
+        if isinstance(biz, list) and bid in biz:
+            acct["businesses"] = [b for b in biz if b != bid]
+            changed = True
+    if changed:
+        save_accounts(accounts)
+
+
+def delete_client(bid: str) -> dict:
+    """Irreversibly delete a client: its on-disk folder AND its account pointer.
+
+    The ordering makes the visible deletion atomic and prevents a dangling record:
+      1. Atomically rename clients/<bid> → clients/.trash-<bid>-<ts>. os.rename is
+         atomic on one volume, and business_exists()/list_all_bids() key off the
+         live folder — so the client vanishes in a single step. If this raises,
+         nothing changed and no other client is touched.
+      2. Remove the bid from accounts.json — a soft pointer already filtered by
+         business_exists() on every read, so a leftover here can never resurrect
+         data. Failure here is non-fatal (logged as a warning).
+      3. Clear caches + in-memory sessions for the bid.
+      4. rmtree the trashed folder. The dotted trash name is invisible to
+         valid_business_id(), so if this last cleanup fails the client is still
+         fully deleted — only orphaned bytes remain, which we log.
+
+    Returns {"ok": bool, "error"?: str, "warnings": [...]}.
+    """
+    base = client_dir(bid)
+    if not base or not os.path.isdir(base):
+        return {"ok": False, "error": "Unknown business", "warnings": []}
+    if bid in UNDELETABLE_BIDS:
+        return {"ok": False, "error": f"'{bid}' is protected and cannot be deleted.", "warnings": []}
+
+    warnings = []
+    trash = os.path.join(CLIENTS_DIR, f".trash-{bid}-{int(time.time())}")
+
+    # 1. Atomic disappear — the only step that can abort the whole operation.
+    try:
+        with _disk_lock:
+            os.rename(base, trash)
+    except Exception as e:
+        print(f"[DELETE CLIENT] rename failed for {bid}: {e} — nothing deleted")
+        return {"ok": False, "error": f"Could not remove client files: {e}", "warnings": []}
+
+    # 2. Remove the soft account pointer (non-authoritative; filtered on read).
+    try:
+        _unlink_bid_from_accounts(bid)
+    except Exception as e:
+        warnings.append("account_unlink_failed")
+        print(f"[DELETE CLIENT] account unlink failed for {bid}: {e} "
+              f"(non-fatal — business_exists filters stale pointers)")
+
+    # 3. Drop caches + sessions so nothing serves the deleted bid mid-flight.
+    knowledge_cache.pop(bid, None)
+    sections_cache.pop(bid, None)
+    _purge_sessions_for(bid)
+
+    # 4. Best-effort permanent wipe of the trashed tree.
+    try:
+        shutil.rmtree(trash)
+    except Exception as e:
+        warnings.append("trash_cleanup_failed")
+        print(f"[DELETE CLIENT] trash cleanup failed for {bid} at {trash}: {e} "
+              f"(client IS deleted; orphaned bytes remain)")
+
+    print(f"[DELETE CLIENT] deleted business={bid} warnings={warnings or 'none'}")
+    return {"ok": True, "warnings": warnings}
+
+
 @app.route("/admin/clients", methods=["GET"])
 def admin_clients():
     if not check_admin_key():
@@ -2533,6 +2618,26 @@ def admin_analyze_all_faqs():
     return jsonify({"processed": len(summary), "summary": summary})
 
 
+@app.route("/admin/clients/<bid>", methods=["DELETE"])
+def admin_delete_client(bid):
+    if not check_admin_key():
+        return jsonify({"error": "Unauthorized"}), 401
+    # Defense in depth: require an explicit confirmation matching the bid, so a
+    # stray/accidental call without the field can never delete a client. The UI
+    # makes the admin type the business name and sends the bid here on a match.
+    body    = request.get_json(silent=True) or {}
+    confirm = (body.get("confirm", "") or request.args.get("confirm", "")).strip()
+    if confirm != bid:
+        return jsonify({"error": "Confirmation did not match — deletion cancelled."}), 400
+
+    result = delete_client(bid)
+    if not result["ok"]:
+        err  = result.get("error", "")
+        code = 404 if err == "Unknown business" else (403 if "protected" in err else 400)
+        return jsonify({"success": False, **result}), code
+    return jsonify({"success": True, **result})
+
+
 @app.route("/admin-panel")
 def admin_panel():
     if not check_admin_key():
@@ -2557,6 +2662,7 @@ def admin_panel():
         total_chats += stats.get("total_chats", 0)
         clients.append({
             "bid":          bid,
+            "deletable":    bid not in UNDELETABLE_BIDS,
             "biz_name":     cfg.get("business_name") or meta.get("company") or bid,
             "owner_name":   meta.get("owner_name", ""),
             "email":        meta.get("email", ""),
@@ -2606,6 +2712,7 @@ def admin_panel():
           <div style="display:flex;gap:8px;margin-top:14px;align-items:center">
             <button class="btn-analyze" onclick="analyzeFAQs('{c['bid']}', this)">Analyze FAQs</button>
             <span class="msg" id="msg-{c['bid']}" style="display:none"></span>
+            {"<button class='btn-del' title='Delete client' onclick=\"openDeleteModal('" + c['bid'] + "')\" style='margin-left:auto'>🗑 Delete</button>" if c['deletable'] else ""}
           </div>
         </div>"""
 
@@ -2665,6 +2772,35 @@ def admin_panel():
   .analyze-all{{background:rgba(0,194,255,.1);border:1px solid rgba(0,194,255,.3);color:var(--pri);
                border-radius:8px;padding:8px 16px;font-size:13px;cursor:pointer;transition:.15s}}
   .analyze-all:hover{{background:rgba(0,194,255,.18)}}
+  .btn-del{{background:none;border:1px solid rgba(239,68,68,.35);color:var(--coral);
+            border-radius:8px;padding:6px 13px;font-size:12.5px;cursor:pointer;transition:.15s}}
+  .btn-del:hover{{background:rgba(239,68,68,.1)}}
+  .btn-del:disabled{{opacity:.45;cursor:not-allowed}}
+  .overlay{{position:fixed;inset:0;background:rgba(0,0,0,.65);display:flex;align-items:center;
+            justify-content:center;z-index:100}}
+  .modal{{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:24px;
+          width:min(440px,92vw);box-shadow:0 20px 60px rgba(0,0,0,.5)}}
+  .modal-title{{font-size:17px;font-weight:700;color:var(--coral);margin-bottom:12px}}
+  .modal-body{{font-size:13.5px;color:var(--muted);line-height:1.6;margin-bottom:16px}}
+  .modal-body b{{color:var(--txt)}}
+  .modal-input{{width:100%;background:rgba(0,0,0,.35);border:1px solid var(--line);border-radius:8px;
+               padding:10px 12px;color:var(--txt);font-size:14px;margin-bottom:18px}}
+  .modal-input:focus{{outline:none;border-color:var(--coral)}}
+  .modal-actions{{display:flex;gap:10px;justify-content:flex-end}}
+  .btn-cancel{{background:none;border:1px solid var(--line);color:var(--muted);border-radius:8px;
+              padding:8px 16px;font-size:13px;cursor:pointer}}
+  .btn-cancel:hover{{background:rgba(255,255,255,.05)}}
+  .btn-danger{{background:var(--coral);border:1px solid var(--coral);color:#fff;border-radius:8px;
+              padding:8px 16px;font-size:13px;font-weight:600;cursor:pointer;transition:.15s}}
+  .btn-danger:disabled{{opacity:.4;cursor:not-allowed}}
+  .btn-danger:not(:disabled):hover{{background:#dc2626}}
+  .toast{{position:fixed;bottom:24px;left:50%;transform:translateX(-50%) translateY(80px);
+         background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 20px;
+         font-size:13.5px;box-shadow:0 12px 40px rgba(0,0,0,.5);opacity:0;transition:.25s;
+         z-index:200;pointer-events:none;max-width:90vw}}
+  .toast.show{{opacity:1;transform:translateX(-50%) translateY(0)}}
+  .toast.ok{{border-color:rgba(16,185,129,.4);color:var(--mint)}}
+  .toast.bad{{border-color:rgba(239,68,68,.4);color:var(--coral)}}
 </style>
 </head>
 <body>
@@ -2689,8 +2825,92 @@ def admin_panel():
 {cards_html}
 </div>
 
+<div id="del-overlay" class="overlay" style="display:none">
+  <div class="modal">
+    <div class="modal-title">Delete client</div>
+    <div class="modal-body">
+      This permanently deletes <b id="del-name"></b> — all scraped knowledge,
+      uploaded files, chat logs, and captured leads. <b>This cannot be undone.</b><br><br>
+      Type <b id="del-confirm-name"></b> below to confirm:
+    </div>
+    <input id="del-input" class="modal-input" autocomplete="off" spellcheck="false" placeholder="Business name">
+    <div class="modal-actions">
+      <button class="btn-cancel" onclick="closeDeleteModal()">Cancel</button>
+      <button class="btn-danger" id="del-go" onclick="confirmDelete()" disabled>Delete forever</button>
+    </div>
+  </div>
+</div>
+<div id="toast" class="toast"></div>
+
 <script>
 const KEY = {repr(admin_key)};
+
+let DEL_BID = null, DEL_NAME = null;
+
+function toast(msg, ok) {{
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.className = 'toast show ' + (ok ? 'ok' : 'bad');
+  clearTimeout(window._toastTimer);
+  window._toastTimer = setTimeout(() => {{ t.className = 'toast'; }}, 3200);
+}}
+
+function openDeleteModal(bid) {{
+  const card = document.getElementById('card-' + bid);
+  const name = card ? card.querySelector('.biz-name').textContent.trim() : bid;
+  DEL_BID = bid; DEL_NAME = name;
+  document.getElementById('del-name').textContent = name;
+  document.getElementById('del-confirm-name').textContent = name;
+  const input = document.getElementById('del-input');
+  input.value = '';
+  document.getElementById('del-go').disabled = true;
+  document.getElementById('del-overlay').style.display = 'flex';
+  setTimeout(() => input.focus(), 30);
+}}
+
+function closeDeleteModal() {{
+  document.getElementById('del-overlay').style.display = 'none';
+  DEL_BID = null; DEL_NAME = null;
+}}
+
+document.addEventListener('input', (e) => {{
+  if (e.target.id === 'del-input') {{
+    const match = e.target.value.trim().toLowerCase() === (DEL_NAME || '').toLowerCase();
+    document.getElementById('del-go').disabled = !match;
+  }}
+}});
+document.addEventListener('keydown', (e) => {{
+  if (e.key === 'Escape' && document.getElementById('del-overlay').style.display === 'flex') closeDeleteModal();
+}});
+
+async function confirmDelete() {{
+  if (!DEL_BID) return;
+  const bid = DEL_BID;
+  const go  = document.getElementById('del-go');
+  go.disabled = true; go.textContent = 'Deleting…';
+  try {{
+    const r = await fetch('/admin/clients/' + encodeURIComponent(bid), {{
+      method: 'DELETE',
+      headers: {{ 'X-Admin-Key': KEY, 'Content-Type': 'application/json' }},
+      body: JSON.stringify({{ confirm: bid }})
+    }});
+    const d = await r.json();
+    if (r.ok && d.success) {{
+      const card = document.getElementById('card-' + bid);
+      if (card) card.remove();
+      closeDeleteModal();
+      const warn = (d.warnings && d.warnings.length) ? ' (with cleanup warnings — check logs)' : '';
+      toast('Client “' + DEL_NAME + '” deleted' + warn, true);
+      setTimeout(() => location.reload(), 900);
+    }} else {{
+      toast(d.error || 'Delete failed', false);
+      go.disabled = false; go.textContent = 'Delete forever';
+    }}
+  }} catch (err) {{
+    toast('Network error — delete failed', false);
+    go.disabled = false; go.textContent = 'Delete forever';
+  }}
+}}
 
 async function analyzeFAQs(bid, btn) {{
   btn.disabled = true; btn.textContent = 'Analyzing…';
